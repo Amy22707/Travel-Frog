@@ -17,47 +17,95 @@
         this.imageToday.touchEnabled = false;
         this.groupReward.touchEnabled = false;
         this.groupReward.touchChildren = false;
+        this.groupDay.touchChildren = true;
     };
     var loadCalendar = CalendarModel.prototype.calendar_load;
     CalendarModel.prototype.calendar_load = function (data) {
+        var monthChanged = this.offlineMonth && this.offlineMonth !== data.month;
+        this.offlineMonth = data.month;
         this.data.lucky_days = {};
         this.data.st_days = {};
         loadCalendar.call(this, data);
+        if (monthChanged) {
+            var calendar = core.PageManage.getInstance().getControl(CalendarViewControl, core.ViewLayerType.WindowLayer);
+            if (calendar && calendar.view) calendar.view.close();
+        }
+    };
+    CalendarModel.prototype.offlineChinaDate = function () {
+        return new Date((core.Time.getServerTime() + 28800) * 1000);
+    };
+    CalendarModel.prototype.getMonthFirstWeek = function () {
+        var date = this.offlineChinaDate();
+        date.setUTCDate(1);
+        return date.getUTCDay() || 7;
+    };
+    CalendarModel.prototype.getMonthMaxDay = function () {
+        var date = this.offlineChinaDate();
+        return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
     };
     CalendarModel.prototype.canGetStReward = function () {
-        var today = new Date(core.Time.getServerTime() * 1000).getDate();
+        var today = this.offlineChinaDate().getUTCDate();
         var tasks = this.data.task_list;
         var rewards = this.data.st_days;
         return tasks.length > 0 && tasks.every(function (task) { return task && task.complete; }) &&
             Object.keys(rewards).some(function (day) { return day > 0 && day <= today && rewards[day] > 0; });
     };
     CalendarModel.prototype.canGetLuckyReward = function () {
-        var today = new Date(core.Time.getServerTime() * 1000).getDate();
+        var today = this.offlineChinaDate().getUTCDate();
         var rewards = this.data.lucky_days;
         return Object.keys(rewards).some(function (day) { return day > 0 && day <= today && rewards[day] > 0; });
     };
     CalendarModel.prototype.canGetMissedBeginnerReward = function () {
-        var today = new Date(core.Time.getServerTime() * 1000).getDate();
+        var today = this.offlineChinaDate().getUTCDate();
         var age = this.getModel(RoleModel).getCreateDay();
         return this.data.new_flag.some(function (flag, index) {
             var day = today - age + index + 1;
             return !flag && day >= 1 && day <= today;
         });
     };
-    CalendarModel.prototype.canShowMainOutBtn = function () {
+    CalendarModel.prototype.hasClaimableCalendarReward = function () {
+        if (this.offlineMonth && this.offlineMonth !== this.offlineChinaDate().toISOString().slice(0, 7)) return false;
         return this.canGetMissedBeginnerReward() || this.canGetStReward() || this.canGetLuckyReward();
     };
-    var checkCalendarRedot = CalendarModel.prototype.checkRedot;
+    CalendarModel.prototype.canShowMainOutBtn = function () {
+        var date = this.offlineChinaDate();
+        if (this.offlineMonth && this.offlineMonth !== date.toISOString().slice(0, 7)) return false;
+        var rewards = this.data.st_days;
+        return this.hasClaimableCalendarReward() || Object.keys(rewards).some(function (day) {
+            return day > 0 && day <= date.getUTCDate() && rewards[day] > 0;
+        });
+    };
     CalendarModel.prototype.checkRedot = function () {
-        checkCalendarRedot.call(this);
-        if (this.canGetMissedBeginnerReward()) {
-            Tabikaeru.RedotManager.instance().setRedotValue(Tabikaeru.RedotType.REDOT_CALENDAR, 1);
-        }
+        Tabikaeru.RedotManager.instance().setRedotValue(Tabikaeru.RedotType.REDOT_CALENDAR, this.hasClaimableCalendarReward() ? 1 : 0);
         var scene = core.PageManage.getInstance().getControl(MainOutController, core.ViewLayerType.SceneLayer);
         if (scene && scene.view && scene.view.btnCalendar) {
             scene.view.btnCalendar.visible = scene.view.btnCalendar.includeInLayout = this.canShowMainOutBtn();
         }
     };
+    function refreshCalendarAvailability() {
+        if (!GameConfig.loadComplete) return;
+        var model = core.ModelManage.getInstance().getModel(CalendarModel);
+        if (!model || !model.data || !model.data.task_list || !model.data.new_flag) return;
+        var month = model.offlineChinaDate().toISOString().slice(0, 7);
+        if (model.offlineMonth && model.offlineMonth !== month) {
+            core.SocketManage.getInstance().send("calendar_load", new core.Action2(function (data) {
+                model.calendar_load(data);
+            }));
+        }
+        model.checkRedot();
+    }
+    ["onComplete", "onSyncComplete", "disabledOrEnableUI"].forEach(function (name) {
+        var original = MainOutView.prototype[name];
+        MainOutView.prototype[name] = function () {
+            var result = original.apply(this, arguments);
+            refreshCalendarAvailability();
+            return result;
+        };
+    });
+    setInterval(refreshCalendarAvailability, 60000);
+    document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) refreshCalendarAvailability();
+    });
     CalendarModel.prototype.req_luck_reward = function (day, onClaim) {
         var model = this;
         core.SocketManage.getInstance().send("calendar_get_luck_reward", new core.Action2(function (result) {
@@ -67,31 +115,43 @@
             core.PageManage.getInstance().addViewControl(GiftPackageViewController, core.ViewLayerType.NoticeLayer,
                 null, [{item_id: result.item_id, count: 1}]);
             if (onClaim) onClaim();
-        }), day);
+        }), day, model.offlineMonth);
     };
     CalendarModel.prototype.req_st_reward = function (day, onClaim) {
         var model = this;
+        if (day > this.offlineChinaDate().getUTCDate()) return;
+        if (!this.canGetStReward()) {
+            core.DisplayManage.getInstance().popup(new CalendarNoteView(day));
+            return;
+        }
         core.SocketManage.getInstance().send("calendar_get_st_reward", new core.Action2(function (result) {
-            if (result.code !== 0) return;
+            if (result.code !== 0) {
+                GuideHelpView.getInstance().show("这份节气料理当前无法领取，请查看日历任务。", null,
+                    core.DisplayManage.getInstance().getNoticeLayer());
+                return;
+            }
             delete model.data.st_days[result.day];
             if (result.task) model.calendar_task_update({task: result.task});
             model.checkRedot();
             core.PageManage.getInstance().addViewControl(GiftPackageViewController, core.ViewLayerType.NoticeLayer,
                 null, [{item_id: result.item_id, count: 1}]);
             if (onClaim) onClaim();
-        }), day);
+        }), day, model.offlineMonth);
     };
     // The courtyard skin already binds REDOT_CALENDAR to its own badge.
     var completeLumberroom = Lumberroom.prototype.onComplete;
     Lumberroom.prototype.onComplete = function () {
         completeLumberroom.call(this);
-        var dot = new eui.Image("red_dot_little_png");
+        var dot = new eui.Rect(18, 18, 0xd96b56);
+        dot.ellipseWidth = dot.ellipseHeight = 18;
+        dot.strokeColor = 0x59634c;
+        dot.strokeWeight = 1;
         var manager = Tabikaeru.RedotManager.instance();
         var key = Tabikaeru.RedotType.REDOT_CALENDAR;
         var handler = manager.getRedotHandler(key);
         function update() { dot.visible = manager.getRedotValue(key) > 0; }
-        dot.x = dot.y = 10;
-        dot.width = dot.height = 23;
+        dot.right = 8;
+        dot.top = 8;
         dot.touchEnabled = false;
         dot.addEventListener(egret.Event.ADDED_TO_STAGE, function () {
             handler.add(update, dot);
@@ -100,6 +160,49 @@
         dot.addEventListener(egret.Event.REMOVED_FROM_STAGE, function () { handler.remove(update, dot); }, dot);
         this.calendarBtn.addChild(dot);
     };
+    // OFFLINE_ANIM_FIRST_LOAD_BEGIN
+    function renderLoadedPicture(renderer, picture, callback) {
+        var token = renderer.offlinePictureToken = (renderer.offlinePictureToken || 0) + 1;
+        if (!picture) { if (callback) callback(); return; }
+        var texture = Tabikaeru.getPictureTexture(picture);
+        if (texture) { renderer.texture = renderer.pictureTexture = texture; if (callback) callback(); return; }
+        return Tabikaeru.loadPicture(picture).then(function () {
+            if (renderer.offlinePictureToken !== token || !renderer.stage) return;
+            renderer.texture = renderer.pictureTexture = Tabikaeru.getPictureTexture(picture);
+            if (callback) callback();
+        }).catch(function (error) { console.error("OFFLINE_PICTURE_LOAD", error); });
+    }
+    PictureRender.prototype.render = function (picture, callback) {
+        this._data = picture;
+        return renderLoadedPicture(this, picture, callback);
+    };
+    var removePicture = PictureRender.prototype.onImageRemoved;
+    PictureRender.prototype.onImageRemoved = function () {
+        this.offlinePictureToken = (this.offlinePictureToken || 0) + 1;
+        removePicture.call(this);
+    };
+    Tabikaeru.PictureRenderHelper.prototype.render = function () {
+        var helper = this, picture = this.data;
+        if (!picture || !this.image) return;
+        var token = this.offlinePictureToken = (this.offlinePictureToken || 0) + 1;
+        Tabikaeru.loadPicture(picture).then(function () {
+            if (helper.offlinePictureToken !== token || helper.data !== picture || !helper.image.stage) return;
+            helper.onImageRemoved();
+            helper.image.texture = Tabikaeru.getPictureTexture(picture);
+        }).catch(function (error) { console.error("OFFLINE_PICTURE_LOAD", error); });
+    };
+    var loadAnimPicture = AnimPictureModel.prototype.animpicture_load;
+    AnimPictureModel.prototype.animpicture_load = function (data) {
+        loadAnimPicture.call(this, data);
+        var control = core.PageManage.getInstance().getControl(AnimPictureViewControl, core.ViewLayerType.WindowLayer);
+        if (control && control.view) control.view.data = this.data;
+        var page = control && control.view && control.view.curPage;
+        if (!page || !page.stage || !this.data.pic_list[page.animIndex]) return;
+        page.data = this.data;
+        if (page.groupAnim && page.updateAnim) page.updateAnim();
+        if (page.pictureList && page.updatePic) page.updatePic();
+    };
+    // OFFLINE_ANIM_FIRST_LOAD_END
     LotteryModel.prototype.getLeftTime = function () {
         if (!this.data.phase || !this.data.select_list.length) return 0;
         var now = core.Time.getServerTime();
@@ -109,6 +212,74 @@
         china.setUTCHours(0, 0, 0, 0);
         return china.getTime() / 1000 - 8 * 3600 + (day === 6 ? 2 : 1) * 86400 - now;
     };
+    function refreshCourtyard(view) {
+        if (!GameConfig.loadComplete || !view || !view.stage) return;
+        var socket = core.SocketManage.getInstance();
+        socket.send("furniture_load_furniture");
+        socket.send("furniture_load_flowerpot");
+        socket.send("furniture_load_pocket");
+        socket.send("lottery_load", new core.Action2(function () {
+            if (!view.stage || !view.lotteryGroup) return;
+            var seconds = view.getModel(LotteryModel).getLeftTime();
+            var show = seconds > 0 && view.userModel.getClientSettings().guideStep === GuideStep.Complete;
+            egret.clearInterval(view.lotteryTimer);
+            view.lotteryGroup.visible = view.lotteryGroup.includeInLayout = show;
+            if (!show) return;
+            view.lotteryTimer = core.Time.countdown(seconds, function (left) {
+                view.lotteryLb.text = left > 86400 ? Math.floor(left / 86400) + "天" :
+                    core.DateFormat.formatElapse(left * 1000, core.DateFormater["hh:mm:ss"]);
+                if (left <= 0) view.lotteryGroup.visible = view.lotteryGroup.includeInLayout = false;
+            });
+        }));
+    }
+    var openCourtyard = MainOutController.prototype.open;
+    MainOutController.prototype.open = function () {
+        openCourtyard.apply(this, arguments);
+        refreshCourtyard(this.view);
+    };
+    var openRoom = MainInController.prototype.open;
+    MainInController.prototype.open = function () {
+        openRoom.apply(this, arguments);
+        if (GameConfig.loadComplete) core.SocketManage.getInstance().send("client_load_decorate");
+    };
+    var showCompost = CompostView.prototype.onShow;
+    CompostView.prototype.onShow = function () {
+        showCompost.apply(this, arguments);
+        core.SocketManage.getInstance().send("furniture_load_compost");
+    };
+    var openBench = FurnitureBenchViewController.prototype.open;
+    FurnitureBenchViewController.prototype.open = function () {
+        openBench.apply(this, arguments);
+        var view = this.view;
+        core.SocketManage.getInstance().send("furniture_load_furniture", new core.Action2(function () {
+            if (view && view.stage && view.listTool) view.updateBench();
+        }));
+    };
+    HandCraftView.prototype.updateList = function () {
+        var page = this.pageContainer && this.pageContainer.getCurPage();
+        if (page && page.list) page.updateList();
+    };
+    var selectCraftPage = HandCraftView.prototype.selectPage;
+    HandCraftView.prototype.selectPage = function (index) {
+        selectCraftPage.call(this, index);
+        this.updateList();
+    };
+    var openHandCraft = HandCraftViewController.prototype.open;
+    HandCraftViewController.prototype.open = function () {
+        openHandCraft.apply(this, arguments);
+        var view = this.view;
+        core.SocketManage.getInstance().send("pray_load_grays", new core.Action2(function () {
+            if (view.stage) view.updateList();
+        }));
+    };
+    document.addEventListener("visibilitychange", function () {
+        if (document.hidden || !GameConfig.loadComplete) return;
+        var pages = core.PageManage.getInstance();
+        var yard = pages.getControl(MainOutController, core.ViewLayerType.SceneLayer);
+        refreshCourtyard(yard && yard.view);
+        var room = pages.getControl(MainInController, core.ViewLayerType.SceneLayer);
+        if (room && room.view && room.view.stage) core.SocketManage.getInstance().send("client_load_decorate");
+    });
     var loadBundle = EjoyAssetBundleAnalyzer.prototype.onLoadStart;
     EjoyAssetBundleAnalyzer.prototype.onLoadStart = function (host, resource) {
         return loadBundle.call(this, host, resource).catch(function (error) {

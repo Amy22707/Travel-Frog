@@ -1,9 +1,14 @@
 """Regression checks for annual event windows and permanent local events."""
 
+import asyncio
+import json
+import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
+from desktop.saves import export_save, import_save, new_state
 from server import server as game
 
 
@@ -23,6 +28,91 @@ def blank_state() -> dict:
 
 
 class SeasonalActivityTests(unittest.TestCase):
+    def test_courtyard_changes_on_beijing_solar_term_dates(self):
+        for day, previous, expected in (
+            ("2026-02-04", 4, 1),
+            ("2026-05-05", 1, 2),
+            ("2026-08-07", 2, 3),
+            ("2026-11-07", 3, 4),
+            ("2027-05-06", 1, 2),
+            ("2027-08-08", 2, 3),
+            ("2029-02-03", 4, 1),
+        ):
+            with self.subTest(day=day):
+                midnight = datetime.fromisoformat(day + "T00:00:00+08:00")
+                before = midnight - timedelta(seconds=1)
+                self.assertEqual(game.courtyard_weather(now=before.timestamp())["season"], previous)
+                self.assertEqual(game.courtyard_weather(now=midnight.timestamp())["season"], expected)
+
+    def test_courtyard_login_uses_current_season_for_both_editions(self):
+        class LoginSocket:
+            def __init__(self):
+                self.packets = []
+
+            async def __aiter__(self):
+                yield json.dumps({"cmd": "client.load_all_info"})
+
+            async def send(self, packet):
+                self.packets.append(json.loads(packet))
+
+        state = new_state()
+        saved = game.find_push(state, "weather.load")
+        saved["data"] = {"hours_type": 3, "weather": 1, "season": 3}
+        winter = stamp("2026-12-04T12:00:00+08:00")
+        for gallery in (False, True):
+            with self.subTest(gallery=gallery), patch.object(game, "GALLERY_MODE", gallery), \
+                    patch.object(game, "save_state"), patch.object(game.time, "time", return_value=winter):
+                socket = LoginSocket()
+                asyncio.run(game.serve_client(socket, state))
+                updates = [p["data"] for p in socket.packets if p.get("cmd") == "weather.load"]
+                self.assertEqual(updates, [{"hours_type": 3, "weather": 1, "season": 4}])
+                self.assertEqual(saved["data"]["season"], 3)
+                self.assertEqual(game.find_push(new_state(), "weather.load")["data"]["season"], 4)
+
+    def test_imported_save_with_incomplete_weather_syncs_a_valid_courtyard(self):
+        class LoginSocket:
+            def __init__(self):
+                self.weather = []
+
+            async def __aiter__(self):
+                yield json.dumps({"cmd": "client.load_all_info"})
+
+            async def send(self, packet):
+                decoded = json.loads(packet)
+                if decoded.get("cmd") == "weather.load":
+                    self.weather.append(decoded["data"])
+
+        winter = stamp("2026-12-03T12:00:00+08:00")
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, \
+                patch.object(game, "GALLERY_MODE", False), patch.object(game, "save_state"), \
+                patch.object(game.time, "time", return_value=winter):
+            root = Path(folder)
+            original = new_state("导入测试蛙")
+            weather = game.find_push(original, "weather.load")
+            raw_save = root / "state.json"
+            portable = root / "weather.frogsave"
+            for invalid in ({"season": 0, "hours_type": 0, "weather": 1}, [4, 1, 1]):
+                with self.subTest(weather=invalid):
+                    weather["data"] = invalid
+                    raw_save.write_text(json.dumps(original), encoding="utf-8")
+                    export_save(raw_save, portable, "normal")
+                    installed = import_save(portable, root / "portable", "normal")
+                    restored = json.loads(installed.read_text(encoding="utf-8"))
+                    socket = LoginSocket()
+                    asyncio.run(game.serve_client(socket, restored))
+                    self.assertEqual(socket.weather, [{"season": 4, "hours_type": 1, "weather": 1}])
+                    self.assertEqual(game.get_role_parts(restored)[1]["name"], "导入测试蛙")
+
+            original["sync_pushes"].remove(weather)
+            snapshot = root / "login.jsonl"
+            snapshot.write_text("".join(json.dumps({"kind": "recv", "message": push}) + "\n"
+                                        for push in original["sync_pushes"]), encoding="utf-8")
+            restored = json.loads(import_save(snapshot, root / "snapshot", "normal").read_text(encoding="utf-8"))
+            socket = LoginSocket()
+            asyncio.run(game.serve_client(socket, restored))
+            self.assertEqual(socket.weather, [{"season": 4, "hours_type": 1, "weather": 1}])
+            self.assertEqual(game.get_role_parts(restored)[1]["name"], "导入测试蛙")
+
     def test_event_boundaries(self):
         cases = [
             ("greet_card", "2026-09-14", False),

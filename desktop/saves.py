@@ -85,7 +85,7 @@ def new_state(name: str = "呱呱") -> dict:
         "animpicture.load": {"page_num": 0, "making_index": -1, "item_num": 0, "pic_list": [], "guide": 0},
         "other.load_touch": {"list": {}, "cur": 0},
         "client.load_decorate": {"has_list": [], "status": 0, "put_id": 0},
-        "weather.load": {"hours_type": 1, "weather": 1, "season": 1},
+        "weather.load": game.courtyard_weather(now=now),
     }
     tasks = game.load_task_static_data()
     data["task.load"]["tasks"] = [{"id": int(i), "pro": 0, "is_reward": False} for i in tasks.get("task_list", {})]

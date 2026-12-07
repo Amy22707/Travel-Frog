@@ -342,11 +342,12 @@ DEFAULT_OFFLINE_POLICY = {
         "return_gift_required": False,
     },
     "vase": {
-        # The two client decoration sprites are the fresh and wilted states.
-        # Current static assets do not retain production timing, so this is the
-        # offline preservation cadence: two days fresh, then one day wilted.
-        "fresh_seconds": 172800,
-        "withered_seconds": 86400,
+        # Local lifetimes; the preserved tables contain sprites, not timers.
+        "fresh_seconds": 259200,
+        "withered_seconds": 172800,
+        "gift_bud_seconds": 172800,
+        "gift_bloom_seconds": 432000,
+        "cultivated_fresh_seconds": 432000,
         "frog_return_arrange_percent": 35,
     },
     "calendar": {
@@ -452,6 +453,11 @@ DEFAULT_OFFLINE_POLICY = {
         # ferments at a time and is consumed.
         "compost_lock_delay_seconds": 300,
         "compost_absorb_seconds": 7200,
+        "compost_absorb_seconds_by_item": {
+            "20001": 86400, "20002": 86400, "20003": 86400,
+            "20004": 259200, "20005": 259200, "20006": 259200
+        },
+        "specialty_compost_absorb_seconds": 43200,
         "pocket_capacity": 50,
         "dudu_arrive_hour": 12,
         "dudu_leave_hour": 24,
@@ -641,6 +647,30 @@ def load_static_json(filename: str) -> Any:
         with path.open("r", encoding="utf-8") as f:
             _STATIC_CACHE[filename] = json.load(f)
     return _STATIC_CACHE[filename]
+
+
+def courtyard_weather(saved: object = None, now: int | None = None) -> dict:
+    """Select the courtyard season using the same Beijing dates as the calendar."""
+    today = datetime.fromtimestamp(time.time() if now is None else now, timezone(timedelta(hours=8))).date()
+    terms = load_static_json("solar_terms.json").get(str(today.year), {})
+    month_day = today.strftime("%m-%d")
+    # Outside the calendar table's year range, use the usual solar-term dates.
+    season = 4
+    for number, term, usual_date in (
+        (1, "立春", "02-04"),
+        (2, "立夏", "05-05"),
+        (3, "立秋", "08-07"),
+        (4, "立冬", "11-07"),
+    ):
+        if month_day >= terms.get(term, usual_date):
+            season = number
+    weather = dict(saved) if isinstance(saved, dict) else {}
+    hours_type = weather.get("hours_type")
+    # Only the four packaged time-of-day variants can render the courtyard.
+    weather["hours_type"] = int(hours_type) if str(hours_type) in {"1", "2", "3", "4"} else 1
+    weather.setdefault("weather", 1)
+    weather["season"] = season
+    return weather
 
 
 def load_task_static_data() -> dict:
@@ -954,8 +984,14 @@ def advance_vase_decoration(state: dict, now: int | None = None, policy: dict | 
         return True
 
     vp = vase_policy(policy)
-    fresh_seconds = max(1, int(vp.get("fresh_seconds", 172800) or 172800))
-    withered_seconds = max(1, int(vp.get("withered_seconds", 86400) or 86400))
+    if 100 <= decoration_id <= 106:
+        # Gift flowers have bud and bloom sprites, including wintersweet.
+        fresh_seconds = max(1, int(vp.get("gift_bud_seconds", 172800)))
+        withered_seconds = max(1, int(vp.get("gift_bloom_seconds", 432000)))
+    else:
+        key = "cultivated_fresh_seconds" if decoration_id >= 10000 else "fresh_seconds"
+        fresh_seconds = max(1, int(vp.get(key, 432000 if decoration_id >= 10000 else 259200)))
+        withered_seconds = max(1, int(vp.get("withered_seconds", 172800)))
     inserted_at = int(meta.get("inserted_at", now) or now)
     age = max(0, int(now) - inserted_at)
     if age < fresh_seconds:
@@ -5707,6 +5743,14 @@ def cooking_record_task_progress(state: dict, task_id: int, amount: int = 1) -> 
     return row
 
 
+def task_rows(push: dict | None) -> list[dict]:
+    payload = push.get("data") if push else None
+    rows = payload.get("task_list", []) if isinstance(payload, dict) else []
+    if isinstance(rows, dict):
+        rows = rows.values()
+    return [row for row in rows or () if isinstance(row, dict) and "id" in row]
+
+
 def cooking_complete_task(state: dict, task_id: int) -> tuple[bool, str, dict | None]:
     task_id = int(task_id)
     data = get_cooking_data(state)
@@ -6986,6 +7030,7 @@ def normalize_gallery_resources(state: dict) -> None:
     _, _, res, _ = get_role_parts(state)
     res["clover_point"] = 9999
     res["ticket"] = 999
+    get_flowerpot_data(state)
     _, house, _, _ = get_item_parts(state)
     for item_id in gallery_repeatable_item_ids():
         set_house_count(house, item_id, 99)
@@ -7668,6 +7713,14 @@ def get_flowerpot_data(state: dict) -> dict:
     })
     data.setdefault("show_index", 1); data.setdefault("replace_index", 0)
     data.setdefault("list", [23001]); data.setdefault("plant_list", [])
+    if GALLERY_MODE or state.get("offline_meta", {}).get("gallery_edition"):
+        pots = _cfg_dict("flowerpotData_json.json").get("flowerpot", {})
+        current = data["list"]
+        index = int(data["show_index"] or 0) - 1
+        selected = current[index] if 0 <= index < len(current) else None
+        data["list"] = sorted(set(int(key) for key in pots) | set(current))
+        if selected in data["list"]:
+            data["show_index"] = data["list"].index(selected) + 1
     if not isinstance(data["plant_list"], list): data["plant_list"] = []
     # Official first flowerpot has two positions. Keep existing indices and add
     # missing empty positions defensively.
@@ -7864,7 +7917,6 @@ def _advance_compost_fermentation(state: dict, now: int, policy: dict | None=Non
     meta = _compost_meta(state)
     slots = meta["slots"]
     delay = max(0, int(gp.get("compost_lock_delay_seconds", 300) or 0))
-    absorb = max(1, int(gp.get("compost_absorb_seconds", 7200) or 1))
     changed = False
 
     # Imported slots predate local timestamps. Treat their first observable
@@ -7914,7 +7966,11 @@ def _advance_compost_fermentation(state: dict, now: int, policy: dict | None=Non
         if not isinstance(entry, dict) or "ferment_started_at" not in entry:
             slots[str(active)] = {"item_id": int(comp["box_list"][active - 1]), "placed_at": now - delay, "ferment_started_at": started_at}
             changed = True
-        completed_at = started_at + absorb
+        item_id = int(comp["box_list"][active - 1] or 0)
+        absorb = gp.get("compost_absorb_seconds_by_item", {}).get(str(item_id))
+        if absorb is None:
+            absorb = gp.get("specialty_compost_absorb_seconds", 43200)
+        completed_at = started_at + max(1, int(absorb))
         if completed_at <= now:
             changed = _advance_garden_plants(state, completed_at, policy) or changed
             item_id = int(comp["box_list"][active - 1] or 0)
@@ -8559,7 +8615,7 @@ def album_picture_by_instance_id(state: dict, instance_id: int) -> dict | None:
     cached = full.get(str(int(instance_id)))
     if isinstance(cached, dict):
         pic = copy.deepcopy(cached)
-        if int(pic.get("pic_id", -1)) in (100, 101):
+        if int(pic.get("pic_id", -1)) in (100, 101, 205):
             positions = _picture_position_data()
             for layer in _to_list(pic.get("layers")):
                 values = layer.get("layer") if isinstance(layer, dict) else None
@@ -10292,6 +10348,7 @@ def get_calendar_state(state: dict, now: int | None = None) -> dict:
     flags = data["new_flag"]
     flags.extend([0] * (7 - len(flags)))
     refresh_calendar_month(state, data, now)
+    data["month"] = state["offline_meta"]["calendar_month"]
     return data
 
 
@@ -10372,12 +10429,6 @@ def calendar_complete_gacha_task(state: dict) -> dict | None:
     if old_complete and old_pro >= CALENDAR_GACHA_TARGET:
         return None
     return copy.deepcopy(row)
-
-
-def calendar_task_push(task: dict | None) -> dict | None:
-    if not isinstance(task, dict):
-        return None
-    return {"cmd": "calendar.task_update", "data": {"task": copy.deepcopy(task)}}
 
 
 def migrate_stage6g_calendar_sep2026(state: dict, now: int | None = None) -> bool:
@@ -10518,19 +10569,18 @@ def apply_offline_calendar_policy(state: dict, policy: dict | None = None) -> bo
     cp = policy.get("calendar", {}) if isinstance(policy, dict) else {}
     before = copy.deepcopy(find_push(state, "calendar.load"))
     cal = get_calendar_state(state)
-    if not bool(cp.get("offline_complete_ad_share_task", True)):
-        return False
+    changed = before != find_push(state, "calendar.load")
     tasks = cal.get("task_list", [])
     # Solar-term task id=1 is exactly the ad/share condition in captured data.
     row = next((r for r in tasks if isinstance(r, dict) and int(r.get("id", -1)) == 1), None)
-    if not row:
-        return False
-    changed = (before != find_push(state, "calendar.load") or
-               not bool(row.get("complete", False)) or int(row.get("pro", 0) or 0) < 1)
-    if changed:
+    if row and cp.get("offline_complete_ad_share_task", True) and (
+        not row.get("complete") or int(row.get("pro", 0) or 0) < 1
+    ):
         row["complete"] = True
         row["pro"] = max(1, int(row.get("pro", 0) or 0))
-        save_state(state, "calendar.offline_ad_task_complete")
+        changed = True
+    if changed:
+        save_state(state, "calendar.refresh")
     return changed
 
 
@@ -10915,6 +10965,11 @@ async def serve_client(ws, state: dict) -> None:
             session = req.get("session")
             data = req.get("data")
             logging.info("RECV cmd=%s session=%s", cmd, session)
+            cooking = find_push(state, "cooking.load_cooking")
+            cooking_progress = {row["id"]: int(row.get("pro", 0) or 0) for row in task_rows(cooking)}
+            calendar = find_push(state, "calendar.load")
+            calendar_month = state.get("offline_meta", {}).get("calendar_month")
+            calendar_tasks = {row["id"]: dict(row) for row in task_rows(calendar)}
 
             if cmd == "offline.info":
                 await send_response(ws, session, {"edition": "gallery" if GALLERY_MODE else "normal", "protocol": 1})
@@ -10947,6 +11002,13 @@ async def serve_client(ws, state: dict) -> None:
                     after_clover = int(get_role_parts(state)[2].get("clover_point", 0) or 0)
                     if after_clover != before_clover:
                         await send_json(ws, {"cmd": "clover.update", "data": {"clover": after_clover}})
+                    if ok and (item_id in WISHING_POOL_FURNITURE_TARGETS or item_id == 204002):
+                        await send_json(ws, {"cmd": "furniture.load_furniture", "data": copy.deepcopy(_furniture_production_data(state))})
+                    elif ok:
+                        _, house, _, _ = get_item_parts(state)
+                        await send_json(ws, {"cmd": "item.update", "data": {"item": {
+                            "item_id": item_id, "count": get_house_count(house, item_id),
+                        }}})
                     await send_response(ws, session, {"id": item_id if ok else 0})
                 except Exception:
                     logging.exception("处理 wishingpool_wish 时出错")
@@ -11003,8 +11065,6 @@ async def serve_client(ws, state: dict) -> None:
                 if changed or cooking_task is not None:
                     save_state(state, "cooking.share")
                 await send_response(ws, session, {"code": 0})
-                if cooking_task is not None:
-                    await send_json(ws, {"cmd": "cooking_task_update", "data": {"task": copy.deepcopy(cooking_task)}})
                 if changed:
                     museum_day, _ = museum_day_payload(state, policy=policy)
                     await send_json(ws, {"cmd": "museumday_info", "data": {
@@ -11067,7 +11127,6 @@ async def serve_client(ws, state: dict) -> None:
                     task = cooking_record_task_progress(state, 2)
                     if task is not None:
                         save_state(state, "cooking.look_ad")
-                        await send_json(ws, {"cmd": "cooking_task_update", "data": {"task": copy.deepcopy(task)}})
                     await send_response(ws, session, {"code": 0})
                 except Exception:
                     logging.exception("处理 cooking_look_ad 时出错")
@@ -11077,6 +11136,7 @@ async def serve_client(ws, state: dict) -> None:
                 children_day_claimed = False
                 try:
                     policy = load_offline_policy()
+                    get_wishing_pool_state(state, policy)
                     gallery_guide_changed = complete_gallery_guide_tasks(state) if GALLERY_MODE else False
                     gallery_moments_changed = complete_gallery_moments(state) if GALLERY_MODE else False
                     cooking_login_task = cooking_record_task_progress(state, 1)
@@ -11128,6 +11188,7 @@ async def serve_client(ws, state: dict) -> None:
                 except Exception:
                     logging.exception("推进本地登录/旅行/聚会/访客状态失败")
                 pushes = state.get("sync_pushes", [])
+                weather_sent = False
                 logging.info("开始 replay 可写存档，共 %d 条 push", len(pushes))
                 for push in pushes:
                     outgoing = push
@@ -11136,8 +11197,13 @@ async def serve_client(ws, state: dict) -> None:
                     elif isinstance(push, dict) and push.get("cmd") == "story.load":
                         outgoing = copy.deepcopy(push)
                         outgoing["data"] = story_social_payload(state, policy=policy)
+                    elif isinstance(push, dict) and push.get("cmd") == "weather.load":
+                        outgoing = {"cmd": "weather.load", "data": courtyard_weather(push.get("data"))}
+                        weather_sent = True
                     await send_json(ws, outgoing)
                     await asyncio.sleep(0)
+                if not weather_sent:
+                    await send_json(ws, {"cmd": "weather.load", "data": courtyard_weather()})
                 museum_day_task_changed, _ = museum_day_record_task_progress(state, "login", policy=policy)
                 museum_day, museum_day_payload_changed = museum_day_payload(state, policy=policy)
                 museum_day_changed = museum_day_task_changed or museum_day_payload_changed
@@ -11182,8 +11248,6 @@ async def serve_client(ws, state: dict) -> None:
                     element = int(result.get("element", 0))
                     if "clover_total" in result:
                         await send_json(ws, {"cmd": "clover.update", "data": {"clover": result["clover_total"]}})
-                    if "calendar_task" in result:
-                        await send_json(ws, calendar_task_push(result["calendar_task"]))
                     if "item_id" in result:
                         await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": result["item_id"], "count": result["item_count"]}}})
                         if refresh_plant_encyclopedia(state):
@@ -11201,7 +11265,6 @@ async def serve_client(ws, state: dict) -> None:
                             "share_num": int(spring_payload.get("share_num", 0) or 0),
                             "list": copy.deepcopy(spring_payload.get("task_item", [])),
                         }})
-                    await complete_capsule_task_and_push(1, "clover_harvest")
                     if element == 1:
                         await complete_capsule_task_and_push(3, "four_leaf_harvest")
                     await send_response(ws, session, {"clover_id": clover_id})
@@ -11216,7 +11279,6 @@ async def serve_client(ws, state: dict) -> None:
                     req_list = []
                 logging.info("CLOVER RESEND recovery count=%d", len(req_list))
                 try:
-                    calendar_task = None
                     for row in req_list:
                         if not isinstance(row, dict) or "clover_id" not in row:
                             continue
@@ -11227,13 +11289,9 @@ async def serve_client(ws, state: dict) -> None:
                         if ok and isinstance(result, dict):
                             if "decoration_id" in result:
                                 await send_json(ws, {"cmd": "client.load_decorate", "data": copy.deepcopy(get_decoration_parts(state))})
-                            if "calendar_task" in result:
-                                calendar_task = result["calendar_task"]
                         logging.info("CLOVER RESEND id=%d result=%s", cid, reason)
                     res, _ = get_clover_parts(state)
                     await send_json(ws, {"cmd": "clover.update", "data": {"clover": int(res.get("clover_point", 0) or 0)}})
-                    if calendar_task is not None:
-                        await send_json(ws, calendar_task_push(calendar_task))
                     await send_response(ws, session, current_clover_field(state))
                 except Exception:
                     logging.exception("处理 clover.harvest_resend 时出错")
@@ -11311,7 +11369,7 @@ async def serve_client(ws, state: dict) -> None:
                     if item_id == 204002:
                         await send_json(ws, {"cmd": "furniture.load_furniture",
                                              "data": copy.deepcopy(_furniture_production_data(state))})
-                    if not GALLERY_MODE and reason != "wishing_duplicate_refunded":
+                    if reason != "wishing_duplicate_refunded":
                         await record_capsule_spend_and_push(price, "shop_buy")
                     logging.info(
                         "SHOP BUY OK shop_id=%d item_id=%d price=%d "
@@ -11435,8 +11493,6 @@ async def serve_client(ws, state: dict) -> None:
                             await send_json(ws, {"cmd": "item.update_ticket", "data": {"ticket": out["ticket_total"]}})
                         if "item_id" in out:
                             await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": out["item_id"], "count": out["item_count"]}}})
-                        if "calendar_task" in out:
-                            await send_json(ws, calendar_task_push(out["calendar_task"]))
                         logging.info("GACHA REDEEM OK %s", out)
                     else:
                         logging.warning("GACHA REDEEM BLOCK prize_id=%s reason=%s", prize_id, reason)
@@ -11528,7 +11584,6 @@ async def serve_client(ws, state: dict) -> None:
                             cooking_task = cooking_record_task_progress(state, 3)
                             if cooking_task is not None:
                                 save_state(state, "cooking.task.guest_feed")
-                                await send_json(ws, {"cmd": "cooking_task_update", "data": {"task": copy.deepcopy(cooking_task)}})
                             await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": int(data["item_id"]), "count": count}}})
                             await complete_capsule_task_and_push(6, "guest_feed")
 
@@ -11624,6 +11679,8 @@ async def serve_client(ws, state: dict) -> None:
                     policy = load_offline_policy()
                     advance_garden_growth(state, policy=policy)
                     refresh_dudu_garden_shop(state, policy=policy)
+                    if cmd == "furniture.load_pocket":
+                        collect_clover_net_overflow(state, policy=policy)
                     production = advance_furniture_production(state, policy=policy)
                     if production["completed"]:
                         _, house, _, _ = get_item_parts(state)
@@ -11640,19 +11697,20 @@ async def serve_client(ws, state: dict) -> None:
                             product_push = find_push(state, product_cmd)
                             if product_push:
                                 await send_json(ws, {"cmd": product_cmd, "data": copy.deepcopy(product_push.get("data", {}))})
-                    mapper = {
-                        "furniture.load_tumbler": "furniture.load_tumbler",
-                        "furniture.load_flowerpot": "furniture.load_flowerpot",
-                        "furniture.load_compost": "furniture.load_compost",
-                        "furniture.load_pocket": "furniture.load_pocket",
-                        "furniture.load_furniture": "furniture.load_furniture",
-                    }
-                    push = find_push(state, mapper[cmd])
+                    push = find_push(state, cmd)
                     payload = copy.deepcopy(push.get("data", {})) if push else {}
                     await send_response(ws, session, payload)
                 except Exception:
                     logging.exception("处理 %s 时出错", cmd)
                     await send_response(ws, session, {"code": 1})
+
+            elif cmd == "client.load_decorate":
+                advance_vase_decoration(state)
+                await send_response(ws, session, copy.deepcopy(get_decoration_parts(state)))
+
+            elif cmd == "lottery.load":
+                advance_weekend_lottery(state, int(time.time()))
+                await send_response(ws, session, copy.deepcopy(get_lottery_data(state)))
 
             elif cmd == "furniture.putin_box":
                 if not isinstance(data, dict):
@@ -11678,12 +11736,8 @@ async def serve_client(ws, state: dict) -> None:
 
             elif cmd == "furniture.pocket_get":
                 try:
-                    before_task = copy.deepcopy(get_calendar_task(state, 2))
                     amount=apply_pocket_get(state, policy=load_offline_policy()); res,_=get_clover_parts(state)
                     if amount>0: await send_json(ws,{"cmd":"clover.update","data":{"clover":int(res.get("clover_point",0) or 0)}})
-                    after_task = get_calendar_task(state, 2)
-                    if before_task != after_task and after_task is not None:
-                        await send_json(ws, calendar_task_push(after_task))
                     await send_response(ws,session,{"code":0})
                     logging.info("POCKET GET amount=%d",amount)
                 except Exception:
@@ -11718,6 +11772,9 @@ async def serve_client(ws, state: dict) -> None:
                     sid=int(data.get("shop_id",0)) if isinstance(data,dict) else int(data or 0); ok,reason,clover,iid,count,refunded=apply_furniture_shop_buy(state,sid)
                     is_special_gift=bool(iid in DUDU_FURNITURE_GIFT_TARGETS) if iid is not None else False
                     if ok:
+                        if not refunded:
+                            offer = _cfg_dict("furnitureShopData_json.json").get(str(sid), {})
+                            await record_capsule_spend_and_push(int(offer.get("price", 0) or 0), "dudu_buy")
                         if reason == "starter_kit":
                             await send_response(ws, session, {"code": 0, "offline_reason": reason})
                             await send_json(ws, {"cmd": "clover.update", "data": {"clover": clover}})
@@ -11863,12 +11920,20 @@ async def serve_client(ws, state: dict) -> None:
                     logging.exception("处理 album.recover 时出错")
                     await send_response(ws, session, {"code": 1})
 
+            elif cmd == "calendar.load":
+                apply_offline_calendar_policy(state)
+                await send_response(ws, session, copy.deepcopy(get_calendar_state(state)))
+
             elif cmd == "calendar.load_note":
                 await send_response(ws, session, calendar_note_payload(state))
 
             elif cmd == "calendar.get_st_reward":
                 try:
                     day = request_argument(data, "day")
+                    apply_offline_calendar_policy(state)
+                    if isinstance(data, dict) and data.get("month") and data["month"] != get_calendar_state(state)["month"]:
+                        await send_response(ws, session, {"code": 1, "offline_reason": "month_changed"})
+                        continue
                     ok, out = apply_calendar_st_reward(state, reward_day=int(day) if day is not None else None)
                     if ok:
                         await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": out["item_id"], "count": out["item_count"]}}})
@@ -11880,14 +11945,10 @@ async def serve_client(ws, state: dict) -> None:
 
             elif cmd == "lottery.open":
                 try:
-                    before_task = copy.deepcopy(get_calendar_task(state, 2))
                     ok, reason, payload, clover_total = lottery_open(state, policy=load_offline_policy())
                     if ok:
                         if clover_total is not None:
                             await send_json(ws, {"cmd": "clover.update", "data": {"clover": clover_total}})
-                        after_task = get_calendar_task(state, 2)
-                        if before_task != after_task and after_task is not None:
-                            await send_json(ws, calendar_task_push(after_task))
                         await send_response(ws, session, payload)
                         logging.info("LOTTERY OPEN phase=%s payload=%s", get_lottery_data(state).get("phase"), payload)
                     else:
@@ -11976,6 +12037,10 @@ async def serve_client(ws, state: dict) -> None:
             elif cmd == "calendar.get_luck_reward":
                 try:
                     day = request_argument(data, "day")
+                    apply_offline_calendar_policy(state)
+                    if isinstance(data, dict) and data.get("month") and data["month"] != get_calendar_state(state)["month"]:
+                        await send_response(ws, session, {"code": 1, "offline_reason": "month_changed"})
+                        continue
                     ok, out = apply_calendar_lucky_reward(state, reward_day=int(day) if day is not None else None)
                     if ok:
                         await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": out["item_id"], "count": out["item_count"]}}})
@@ -12109,8 +12174,6 @@ async def serve_client(ws, state: dict) -> None:
                             await send_json(ws, {"cmd": "clover.update", "data": {"clover": result["clover"]}})
                         if "ticket" in result:
                             await send_json(ws, {"cmd": "item.update_ticket", "data": {"ticket": result["ticket"]}})
-                        if "calendar_task" in result:
-                            await send_json(ws, calendar_task_push(result["calendar_task"]))
                         logging.info("VISIT OPEN settled=%s", result)
                 except Exception:
                     logging.exception("处理 visit.open 时出错")
@@ -12868,8 +12931,6 @@ async def serve_client(ws, state: dict) -> None:
                                 await send_json(ws, {"cmd": "clover.update", "data": {"clover": updates["clover"]}})
                             if "ticket" in updates:
                                 await send_json(ws, {"cmd": "item.update_ticket", "data": {"ticket": updates["ticket"]}})
-                            if "calendar_task" in updates:
-                                await send_json(ws, calendar_task_push(updates["calendar_task"]))
                             for iid, count in updates.get("items", []):
                                 await send_json(ws, {"cmd": "item.update", "data": {"item": {"item_id": iid, "count": count}}})
                     except Exception:
@@ -13172,6 +13233,20 @@ async def serve_client(ws, state: dict) -> None:
                 else:
                     logging.warning("记录但忽略未实现无响应命令: %s", cmd)
 
+            if cmd != "client.load_all_info" and cooking_progress:
+                for row in task_rows(cooking):
+                    previous = cooking_progress.get(row["id"])
+                    if previous is not None and int(row.get("pro", 0) or 0) > previous:
+                        await send_json(ws, {"cmd": "cooking_task_update", "data": {"task": copy.deepcopy(row)}})
+
+            if calendar and cmd not in {"client.load_all_info", "calendar.load", "calendar.get_st_reward"}:
+                if state.get("offline_meta", {}).get("calendar_month") != calendar_month:
+                    await send_json(ws, copy.deepcopy(calendar))
+                else:
+                    for row in task_rows(calendar):
+                        if row != calendar_tasks.get(row["id"]):
+                            await send_json(ws, {"cmd": "calendar.task_update", "data": {"task": copy.deepcopy(row)}})
+
             if refresh_guide_task_progress(state):
                 save_state(state, "task.gameplay_progress")
                 await send_json(ws, copy.deepcopy(find_push(state, "task.load")))
@@ -13180,17 +13255,9 @@ async def serve_client(ws, state: dict) -> None:
         logging.info("客户端断开: %s", peer)
 
 
-async def main_async(
-    snapshot: Path,
-    host: str,
-    port: int,
-    reset_state: bool,
-) -> None:
-    state = load_or_create_state(snapshot, reset=reset_state)
+def prepare_loaded_state(state: dict, policy: dict) -> None:
     migrate_stage6c1_state(state)
     migrate_stage6d1_orphaned_remote_activity(state)
-
-    policy = load_offline_policy()
     migrate_stage6e2_social_split(state, policy=policy)
     migrate_stage6f1_lottery_phase171(state, policy=policy)
     migrate_stage6f2_lottery_extra_mail(state)
@@ -13200,6 +13267,17 @@ async def main_async(
     get_album_recover_list(state)
     get_animpicture_state(state)
     get_wishing_pool_state(state, policy)
+
+
+async def main_async(
+    snapshot: Path,
+    host: str,
+    port: int,
+    reset_state: bool,
+) -> None:
+    state = load_or_create_state(snapshot, reset=reset_state)
+    policy = load_offline_policy()
+    prepare_loaded_state(state, policy)
     logging.info("Stage 6I.2 offline policy: %s", json.dumps(policy, ensure_ascii=False))
     logging.info("原始快照: %s", snapshot)
     logging.info("可写存档: %s", STATE_FILE)

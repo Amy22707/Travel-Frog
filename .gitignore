@@ -67,6 +67,7 @@
 !/tools/test_logic_audit.py
 !/tools/test_seasonal_activities.py
 !/tools/test_portable_saves.py
+!/tools/test_local_fixes.py
 !/tools/test_desktop_browser.cjs
 !/tools/test_desktop_lifecycle.py
 !/tools/test_courtyard_traveler.py

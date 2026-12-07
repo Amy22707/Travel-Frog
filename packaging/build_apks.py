@@ -40,25 +40,47 @@ def release_client(filename):
         raise ValueError(f"Unexpected offline endpoint count in {filename}")
     code = code.replace(old, f'(window.FROG_SERVER_URL||{old})')
     for old, new in (
-        ('calendar_get_st_reward:[[],!0]', 'calendar_get_st_reward:[["day"],!0]'),
+        ('calendar_get_st_reward:[[],!0]', 'calendar_get_st_reward:[["day","month"],!0]'),
+        ('var i=Tabikaeru.DataManager.instance().calendarData,n=i.get("beginner"),r=this.getModel(RoleModel).getCreateDay(),o=new Date(1e3*core.Time.getServerTime()),a=i.get("month")[o.getMonth()+1]',
+         'var i=Tabikaeru.DataManager.instance().calendarData,n=i.get("beginner"),r=this.getModel(RoleModel).getCreateDay(),o=this.getModel(CalendarModel).offlineChinaDate(),a=i.get("month")[o.getUTCMonth()+1]'),
+        ('var s=o.getDate(),c=this.getModel(CalendarModel).getMonthFirstWeek()-1',
+         'var s=o.getUTCDate(),c=this.getModel(CalendarModel).getMonthFirstWeek()-1'),
+        ('var layout = monthLayout(new Date(core.Time.getServerTime() * 1000));',
+         'var date = view.getModel(CalendarModel).offlineChinaDate();\n'
+         '        var layout = monthLayout(new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 12));'),
         # Render missed beginner gifts in the same grid as every other reward.
         ('o>s&&r++;var a=void 0,h=void 0;o>=s&&n[r]?(a=n[r].item_id,s==o&&u.getModel(CalendarModel).canGetBeginnerReward()&&(h=!0))',
          'var beginnerSlot=r+o-s,beginner=n[beginnerSlot],a=void 0,h=void 0;'
-         'beginner&&!u.data.new_flag[beginnerSlot-1]?(a=beginner.item_id,h=o<=s)'),
+         'beginner&&!u.data.new_flag[beginnerSlot-1]&&!(o<=s&&u.data.st_days[o]&&u.getModel(CalendarModel).canGetStReward())?(a=beginner.item_id,h=o<=s)'),
         ('return s==o&&t.getModel(CalendarModel).canGetBeginnerReward()?void t.getModel(CalendarModel).req_beginer_reward():',
          'var model=t.getModel(CalendarModel);'
-         'return beginner&&!model.data.new_flag[beginnerSlot-1]?'
+         'return beginner&&!model.data.new_flag[beginnerSlot-1]&&!(t.data.st_days[o]&&model.canGetStReward())?'
          'void(o==s?model.req_beginer_reward(p):model.req_code_reward(beginner.code,function(){p&&p();model.checkRedot()})):'),
+        ('t.data.st_days[o]&&t.getModel(CalendarModel).canGetStReward()?void t.getModel(CalendarModel).req_st_reward(o,p)',
+         't.data.st_days[o]?void model.req_st_reward(o,p)'),
+        ('u.imageList.length<=s&&(i.alpha=0,i.addEventListener(egret.TouchEvent.TOUCH_TAP,function(){',
+         'u.imageList.length<=s&&(i.alpha=.001,i.touchEnabled=!0,i.addEventListener(egret.TouchEvent.TOUCH_TAP,function(){'),
+        # The original task panel also needs to render when there is no daily note.
+        ('var i=new Date(1e3*core.Time.getServerTime()),n=i.getDate();i.setDate(this.day),this.btnShare.visible=n==this.day;var r=(i.getMonth()+1<10?"0":"")+(i.getMonth()+1)+"月"+((i.getDate()<10?"0":"")+i.getDate())+"日";this.lbTime.text=r,this.lbYear.text=i.getFullYear()+"年"',
+         'var i=this.getModel(CalendarModel).offlineChinaDate(),n=i.getUTCDate();i.setUTCDate(this.day),this.btnShare.visible=n==this.day;var r=(i.getUTCMonth()+1<10?"0":"")+(i.getUTCMonth()+1)+"月"+((i.getUTCDate()<10?"0":"")+i.getUTCDate())+"日";this.lbTime.text=r,this.lbYear.text=i.getUTCFullYear()+"年"'),
+        ('var o=this.data.note_list[this.day-1];if(n==this.day)',
+         'var o=this.data.note_list[this.day-1];if(n==this.day&&!this.data.st_days[this.day])'),
+        ('l=c.pic+"_png",h={left:egret.HorizontalAlign.LEFT,right:egret.HorizontalAlign.RIGHT,middle:egret.HorizontalAlign.CENTER},u=0;u<c.desc_list.length;',
+         'l=c?c.pic+"_png":null,h={left:egret.HorizontalAlign.LEFT,right:egret.HorizontalAlign.RIGHT,middle:egret.HorizontalAlign.CENTER},u=0;c&&u<c.desc_list.length;'),
+        ('this.lbAuthor.text=c.author;var g=this.data.st_days[this.day]',
+         'this.lbAuthor.text=c?c.author:"";var g=this.data.st_days[this.day]'),
+        ('var v=this.data.task_list[u],d=this.groupTask.getChildAt(u);d.text=_(f[u],v.pro)',
+         'var v=this.data.task_list.find(function(task){return task&&task.id==u+1})||{pro:0,complete:!1},d=this.groupTask.getChildAt(u);d.text=_(f[u],v.pro)'),
+        ('l=Tabikaeru.path.formatPathImage(m.img)}Promise.all([RES.getResAsync(l)])',
+         'l=Tabikaeru.path.formatPathImage(m.img)}l&&Promise.all([RES.getResAsync(l)])'),
         ('a&&u.getModel(CalendarModel).canGetStReward()&&(h=!0)', 'a&&o<=s&&u.getModel(CalendarModel).canGetStReward()&&(h=!0)'),
         ('title:_("不倒翁"),onTap:this.onTumblerTap',
          'title:_("不倒翁({0}/{1})",r.length,Tabikaeru.DataManager.instance().TumblerData.count()),onTap:this.onTumblerTap'),
-        ('calendar_get_luck_reward:[[],!0]', 'calendar_get_luck_reward:[["day"],!0]'),
+        ('calendar_get_luck_reward:[[],!0]', 'calendar_get_luck_reward:[["day","month"],!0]'),
         ('s==o&&t.getModel(CalendarModel).canGetLuckyReward()?void',
          'o<=s&&t.data.lucky_days[o]&&t.getModel(CalendarModel).canGetLuckyReward()?void'),
         ('s==o&&u.getModel(CalendarModel).canGetLuckyReward()&&(h=!0)',
          'o<=s&&u.getModel(CalendarModel).canGetLuckyReward()&&(h=!0)'),
-        ('Utils.disableButtonOneTime(e.saveBtn);var i=function(n){t.saveNewPictureInfo',
-         'Utils.disableButtonOneTime(e.saveBtn);if(!window.FrogNative&&e.picture.texture)BaseChannel.getInstance().save_texture_to_album(e.picture.texture);var i=function(n){t.saveNewPictureInfo'),
     ):
         if code.count(old) != 1:
             raise ValueError(f"Unexpected client code in {filename}: {old}")

@@ -2,8 +2,12 @@ name: Build macOS installers
 on:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Release tag with the matching Windows ZIPs
+        type: string
+        required: true
       publish:
-        description: Attach the tested DMGs to v0.2.4
+        description: Attach the tested DMGs to the selected release
         type: boolean
         default: false
 
@@ -31,7 +35,10 @@ jobs:
       - name: Download published game resources
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.2.4 --pattern 'TravelFrog*-Windows.zip' --dir "$RUNNER_TEMP/frog-archives"
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          test "$RELEASE_TAG" = "v$(cat VERSION)"
+          gh release download "${RELEASE_TAG}" --pattern 'TravelFrog*-Windows.zip' --dir "$RUNNER_TEMP/frog-archives"
       - name: Build the two editions
         run: python packaging/build_macos.py --archives "$RUNNER_TEMP/frog-archives" --output "$RUNNER_TEMP/frog-dmg"
       - name: Test the mounted installers
@@ -60,8 +67,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           files=(dmg/*.dmg)
           test "${#files[@]}" -eq 4
-          gh release upload v0.2.4 "${files[@]}"
+          gh release upload "$RELEASE_TAG" "${files[@]}"

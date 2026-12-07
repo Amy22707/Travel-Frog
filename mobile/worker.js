@@ -18,7 +18,7 @@ async function initialize(edition) {
     postMessage({type:"loading",message:"正在读取本机存档……"});
     await new Promise((resolve,reject)=>py.FS.syncfs(true,error=>error?reject(error):resolve()));
     await py.runPythonAsync("import sys; sys.path.insert(0, '/app'); from mobile import runtime");
-    const result = await py.runPythonAsync(`runtime.configure(${JSON.stringify(edition)})`);
+    const result = await py.runPythonAsync(`await runtime.configure(${JSON.stringify(edition)})`);
     postMessage({type:"ready", data:JSON.parse(result)});
 }
 self.onmessage = async function (event) {

@@ -291,6 +291,8 @@
     "specialty_compost_duration_seconds": 86400,
     "compost_lock_delay_seconds": 300,
     "compost_absorb_seconds": 7200,
+    "compost_absorb_seconds_by_item": {"20001": 86400, "20002": 86400, "20003": 86400, "20004": 259200, "20005": 259200, "20006": 259200},
+    "specialty_compost_absorb_seconds": 43200,
     "pocket_capacity": 50,
     "dudu_arrive_hour": 12,
     "dudu_leave_hour": 24,
@@ -374,8 +376,11 @@
     "return_gift_required": false
   },
   "vase": {
-    "fresh_seconds": 172800,
-    "withered_seconds": 86400,
+    "fresh_seconds": 259200,
+    "withered_seconds": 172800,
+    "gift_bud_seconds": 172800,
+    "gift_bloom_seconds": 432000,
+    "cultivated_fresh_seconds": 432000,
     "frog_return_arrange_percent": 35
   },
   "lottery": {

@@ -75,7 +75,7 @@ sdkInfo:
 packageInfo:
   forcedPackageId: 127
 versionInfo:
-  versionCode: 5
+  versionCode: 6
   versionName: {release_version}
 doNotCompress:
 - arsc

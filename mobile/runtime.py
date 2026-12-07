@@ -17,7 +17,13 @@ state = None
 edition = "normal"
 
 
-def configure(which):
+def read_save():
+    loaded = json.loads(game.STATE_FILE.read_text(encoding="utf-8"))
+    game.prepare_loaded_state(loaded, game.load_offline_policy())
+    return loaded
+
+
+async def configure(which):
     global edition, state
     edition = which
     game.GALLERY_MODE = which == "gallery"
@@ -31,7 +37,9 @@ def configure(which):
     # A single worker owns the IndexedDB save; native file locks aren't available in WASM.
     game.state_process_lock = lambda *args: nullcontext()
     logging.basicConfig(level=logging.WARNING)
-    state = json.loads(game.STATE_FILE.read_text(encoding="utf-8")) if game.STATE_FILE.exists() else None
+    state = read_save() if game.STATE_FILE.exists() else None
+    if state is not None:
+        await persistFiles()
     return info()
 
 
@@ -44,7 +52,7 @@ def info():
 async def create(name="呱呱"):
     global state
     create_save(ROOT, edition, name)
-    state = json.loads(game.STATE_FILE.read_text(encoding="utf-8"))
+    state = read_save()
     await persistFiles()
     return info()
 
@@ -58,7 +66,7 @@ async def load_file(name):
     sockets.clear()
     tasks.clear()
     import_save(Path("/tmp") / name, ROOT, edition)
-    state = json.loads(game.STATE_FILE.read_text(encoding="utf-8"))
+    state = read_save()
     await persistFiles()
     return info()
 
