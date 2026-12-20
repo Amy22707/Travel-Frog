@@ -106,6 +106,18 @@
     document.addEventListener("visibilitychange", function () {
         if (!document.hidden) refreshCalendarAvailability();
     });
+    CalendarView.prototype.refreshRewardIcon = function (day, slot, beginner, icon, panel) {
+        var data = this.getModel(CalendarModel).data;
+        var remaining = data.st_days[day] || data.lucky_days[day];
+        if (beginner && !data.new_flag[slot - 1]) remaining = beginner.item_id;
+        egret.Tween.removeTweens(icon);
+        icon.scaleX = icon.scaleY = 1;
+        icon.visible = panel.visible = !!remaining;
+        if (remaining) {
+            var item = Tabikaeru.DataManager.instance().ItemDB.get(remaining);
+            icon.source = Tabikaeru.path.formatPathImage(item.img);
+        }
+    };
     CalendarModel.prototype.req_luck_reward = function (day, onClaim) {
         var model = this;
         core.SocketManage.getInstance().send("calendar_get_luck_reward", new core.Action2(function (result) {

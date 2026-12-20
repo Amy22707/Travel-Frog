@@ -10352,21 +10352,41 @@ def get_calendar_state(state: dict, now: int | None = None) -> dict:
     return data
 
 
+SOLAR_TERM_FOODS = {
+    "小寒": 35, "大寒": 20, "立春": 21, "雨水": 36,
+    "惊蛰": 22, "春分": 37, "清明": 38, "谷雨": 23,
+    "立夏": 39, "小满": 24, "芒种": 40, "夏至": 25,
+    "小暑": 41, "大暑": 26, "立秋": 27, "处暑": 42,
+    "白露": 43, "秋分": 28, "寒露": 44, "霜降": 29,
+    "立冬": 30, "小雪": 45, "大雪": 31, "冬至": 46,
+}
+
+
 def refresh_calendar_month(state: dict, data: dict, now: int | None = None) -> bool:
     china = timezone(timedelta(hours=8))
     date = datetime.fromtimestamp(int(time.time()) if now is None else now, china)
     month = date.strftime("%Y-%m")
     meta = state.setdefault("offline_meta", {})
+    terms = load_static_json("solar_terms.json").get(str(date.year), {})
+    foods = {int(value[-2:]): SOLAR_TERM_FOODS[name] for name, value in terms.items()
+             if value.startswith(f"{date.month:02d}-")}
     if meta.get("calendar_month") == month:
-        return False
+        # Claimed dates are absent. Only repair pending rows from the old monthly formula.
+        changed = False
+        for index, day in enumerate(sorted(foods)):
+            old_id = (34 if index == 0 else 19) + date.month
+            if old_id == foods[day]:
+                continue
+            for row in data["st_days"]:
+                if isinstance(row, dict) and row.get("day") == day and row.get("item_id") == old_id:
+                    row["item_id"] = foods[day]
+                    changed = True
+        return changed
     previous = meta.get("calendar_month")
     if previous or data.get("lucky_days") or data.get("st_days"):
         meta["calendar_previous"] = {"month": previous, "lucky_days": copy.deepcopy(data["lucky_days"]),
                                      "st_days": copy.deepcopy(data["st_days"])}
-    dates = sorted(value for value in load_static_json("solar_terms.json").get(str(date.year), {}).values()
-                   if value.startswith(f"{date.month:02d}-"))
-    data["st_days"] = [{"day": int(value[-2:]), "item_id": (34 + date.month if index == 0 else 19 + date.month)}
-                       for index, value in enumerate(dates)]
+    data["st_days"] = [{"day": day, "item_id": foods[day]} for day in sorted(foods)]
     blocked = {row["day"] for row in data["st_days"]}
     created = int(get_role_parts(state)[3].get("create_time") or 0)
     for offset in range(7):

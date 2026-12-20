@@ -48,10 +48,18 @@ def release_client(filename):
         ('var layout = monthLayout(new Date(core.Time.getServerTime() * 1000));',
          'var date = view.getModel(CalendarModel).offlineChinaDate();\n'
          '        var layout = monthLayout(new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 12));'),
+        # Give due solar meals a full tile even when the mask texture is transparent.
+        ('u.imageList.push(i);var o=u.imageList.length;',
+         'var o=u.imageList.length+1;'
+         'if(o<=s&&u.data.st_days[o]){'
+         'u.groupDay.removeChildAt(e);i=new eui.Rect(73,65,0);u.groupDay.addChildAt(i,e)}'
+         'u.imageList.push(i);'),
         # Render missed beginner gifts in the same grid as every other reward.
         ('o>s&&r++;var a=void 0,h=void 0;o>=s&&n[r]?(a=n[r].item_id,s==o&&u.getModel(CalendarModel).canGetBeginnerReward()&&(h=!0))',
          'var beginnerSlot=r+o-s,beginner=n[beginnerSlot],a=void 0,h=void 0;'
          'beginner&&!u.data.new_flag[beginnerSlot-1]&&!(o<=s&&u.data.st_days[o]&&u.getModel(CalendarModel).canGetStReward())?(a=beginner.item_id,h=o<=s)'),
+        ('p=function(){d.visible=f.visible=!1}',
+         'p=function(){u.refreshRewardIcon(o,beginnerSlot,beginner,d,f)}'),
         ('return s==o&&t.getModel(CalendarModel).canGetBeginnerReward()?void t.getModel(CalendarModel).req_beginer_reward():',
          'var model=t.getModel(CalendarModel);'
          'return beginner&&!model.data.new_flag[beginnerSlot-1]&&!(t.data.st_days[o]&&model.canGetStReward())?'

@@ -14,6 +14,20 @@ from server import server as game
 
 
 class LocalFixTests(unittest.TestCase):
+    def test_pending_term_foods_follow_term_names_without_reissuing_claims(self):
+        state = new_state()
+        pairs = [(35, 20), (21, 36), (22, 37), (38, 23), (39, 24), (40, 25),
+                 (41, 26), (27, 42), (43, 28), (44, 29), (30, 45), (31, 46)]
+        for month, expected in enumerate(pairs, 1):
+            stamp = datetime(2026, month, 25, tzinfo=timezone(timedelta(hours=8))).timestamp()
+            calendar = game.get_calendar_state(state, stamp)
+            self.assertEqual(tuple(row["item_id"] for row in calendar["st_days"]), expected)
+            calendar["st_days"] = [dict(calendar["st_days"][1], item_id=19 + month)]
+            calendar["task_list"][1]["pro"] = 17
+            pending = game.get_calendar_state(state, stamp)
+            self.assertEqual([row["item_id"] for row in pending["st_days"]], [expected[1]])
+            self.assertEqual(pending["task_list"][1]["pro"], 17)
+
     def test_november_solar_term_claim_and_month_rollover(self):
         class Socket:
             def __init__(self, *requests):
@@ -38,16 +52,16 @@ class LocalFixTests(unittest.TestCase):
                     claim = ("calendar.get_st_reward", {"day": 7, "month": "2026-11"})
                     socket = Socket(("calendar.load", {}), claim)
                     asyncio.run(game.serve_client(socket, state))
-                    self.assertEqual(socket.responses[1]["st_days"], [{"day": 7, "item_id": 45}, {"day": 22, "item_id": 30}])
+                    self.assertEqual(socket.responses[1]["st_days"], [{"day": 7, "item_id": 30}, {"day": 22, "item_id": 45}])
                     self.assertEqual(socket.responses[2]["offline_reason"], "tasks_incomplete")
                     game.calendar_record_clover_gain(state, 30)
                     game.calendar_complete_gacha_task(state)
                     socket = Socket(("calendar.get_st_reward", {"day": 22, "month": "2026-11"}), claim, claim)
                     asyncio.run(game.serve_client(socket, state))
                     self.assertEqual(socket.responses[1]["code"], 1)
-                    self.assertEqual(socket.responses[2]["item_id"], 45)
+                    self.assertEqual(socket.responses[2]["item_id"], 30)
                     self.assertEqual(socket.responses[3]["code"], 1)
-                    self.assertEqual(game.get_calendar_state(state)["st_days"], [{"day": 22, "item_id": 30}])
+                    self.assertEqual(game.get_calendar_state(state)["st_days"], [{"day": 22, "item_id": 45}])
                 stamp = datetime(2026, 12, 1, 0, 15, tzinfo=china).timestamp()
                 with patch.object(game.time, "time", return_value=stamp):
                     socket = Socket(("calendar.load", {}), claim)
